@@ -1,0 +1,171 @@
+services:
+  airflow-postgres:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 10s
+      retries: 5
+      timeout: 5s
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  airflow-redis:
+    image: redis:6
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 5
+      timeout: 5s
+    restart: unless-stopped
+
+  airflow-init:
+    image: apache/airflow:2.9.3
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+      AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CELERY__BROKER_URL: redis://airflow-redis:6379/0
+      AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      _PIP_ADDITIONAL_REQUIREMENTS: "google-cloud-bigquery==3.26.0"
+      PYTHONPATH: "/opt/airflow"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        echo "Initializing Airflow DB..."
+        airflow db init || true
+        echo "Creating Airflow admin user..."
+        airflow users create \
+          --username airflow \
+          --firstname Airflow \
+          --lastname Admin \
+          --role Admin \
+          --email airflow@example.com \
+          --password airflow || true
+    restart: "no"
+
+  airflow-webserver:
+    image: apache/airflow:2.9.3
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      airflow-redis:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+      AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CELERY__BROKER_URL: redis://airflow-redis:6379/0
+      AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__WEBSERVER__RBAC: "True"
+      AIRFLOW__CORE__FERNET_KEY: ""
+      AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+      _PIP_ADDITIONAL_REQUIREMENTS: "google-cloud-bigquery==3.26.0"
+      PYTHONPATH: "/opt/airflow"
+      # ETL / GCP configuration – set these in your local shell or an .env file
+      GCP_PROJECT_ID: ${GCP_PROJECT_ID}
+      BQ_DATASET: ${BQ_DATASET:-stock_market}
+      BQ_TABLE: ${BQ_TABLE:-daily_prices}
+      STOCK_API_KEY: ${STOCK_API_KEY}
+      STOCK_API_BASE_URL: ${STOCK_API_BASE_URL:-https://www.alphavantage.co/query}
+      STOCK_TICKERS: ${STOCK_TICKERS:-AAPL}
+      DATA_SOURCE: ${DATA_SOURCE:-alpha_vantage}
+      CLEAN_MISSING_STRATEGY: ${CLEAN_MISSING_STRATEGY:-drop}
+      REMOVE_OUTLIERS: ${REMOVE_OUTLIERS:-false}
+      API_RATE_LIMIT_DELAY: ${API_RATE_LIMIT_DELAY:-1.0}
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+    ports:
+      - "8080:8080"
+    command: webserver
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  airflow-scheduler:
+    image: apache/airflow:2.9.3
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      airflow-redis:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+      AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CELERY__BROKER_URL: redis://airflow-redis:6379/0
+      AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      _PIP_ADDITIONAL_REQUIREMENTS: "google-cloud-bigquery==3.26.0"
+      PYTHONPATH: "/opt/airflow"
+      GCP_PROJECT_ID: ${GCP_PROJECT_ID}
+      BQ_DATASET: ${BQ_DATASET:-stock_market}
+      BQ_TABLE: ${BQ_TABLE:-daily_prices}
+      STOCK_API_KEY: ${STOCK_API_KEY}
+      STOCK_API_BASE_URL: ${STOCK_API_BASE_URL:-https://www.alphavantage.co/query}
+      STOCK_TICKERS: ${STOCK_TICKERS:-AAPL}
+      DATA_SOURCE: ${DATA_SOURCE:-alpha_vantage}
+      CLEAN_MISSING_STRATEGY: ${CLEAN_MISSING_STRATEGY:-drop}
+      REMOVE_OUTLIERS: ${REMOVE_OUTLIERS:-false}
+      API_RATE_LIMIT_DELAY: ${API_RATE_LIMIT_DELAY:-1.0}
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+    command: scheduler
+    restart: unless-stopped
+
+  airflow-worker:
+    image: apache/airflow:2.9.3
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      airflow-redis:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+      AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CELERY__BROKER_URL: redis://airflow-redis:6379/0
+      AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      _PIP_ADDITIONAL_REQUIREMENTS: "google-cloud-bigquery==3.26.0"
+      PYTHONPATH: "/opt/airflow"
+      GCP_PROJECT_ID: ${GCP_PROJECT_ID}
+      BQ_DATASET: ${BQ_DATASET:-stock_market}
+      BQ_TABLE: ${BQ_TABLE:-daily_prices}
+      STOCK_API_KEY: ${STOCK_API_KEY}
+      STOCK_API_BASE_URL: ${STOCK_API_BASE_URL:-https://www.alphavantage.co/query}
+      STOCK_TICKERS: ${STOCK_TICKERS:-AAPL}
+      DATA_SOURCE: ${DATA_SOURCE:-alpha_vantage}
+      CLEAN_MISSING_STRATEGY: ${CLEAN_MISSING_STRATEGY:-drop}
+      REMOVE_OUTLIERS: ${REMOVE_OUTLIERS:-false}
+      API_RATE_LIMIT_DELAY: ${API_RATE_LIMIT_DELAY:-1.0}
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+    command: celery worker
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+
